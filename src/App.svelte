@@ -31,6 +31,7 @@ let allFiles = [];
 let scrollToDiv;
 
 let dataLoading = false;
+let exportLoading = false;
 
 let fileInputJSON;
 let chckFilelist = false;
@@ -140,45 +141,46 @@ function download_as_csv() {
     let ctxt = "Context_Number|Artifact_ID|xmin|ymin|xmax|ymax|Name|Type|Fixed|Persistence|Notes|Recorded_by|Date_Added\n"
     let ctxtRef = Object.keys($infoStore)[i]
     ctxtForFilename.push(ctxtRef)
-    console.log(ctxtRef)
+
     for (let j = 0; j < $infoStore[ctxtRef][0].artifacts.length; j++) {
-      let coords = Object.values($shpStore[ctxtRef])[j].target.selector.value
+      if (Object.values($shpStore[ctxtRef])[j]) {
+        let coords = Object.values($shpStore[ctxtRef])[j].target.selector.value
 
-      let obj;
-      if (Object.values($shpStore[ctxtRef])[j].target.selector.type === "FragmentSelector") {
-        coords = coords.replace(/[^0-9\.]+/g," ");
-        coords = coords.split(" ");
-        coords.shift()
+        let obj;
+        if (Object.values($shpStore[ctxtRef])[j].target.selector.type === "FragmentSelector") {
+          coords = str.split(':')[1].split(',');
 
-        let xmax = Number(coords[0]) + Number(coords[2])
-        let ymax = Number(coords[1]) + Number(coords[3])
-        coords[2] = xmax;
-        coords[3] = ymax;
-      
-      } else {
-        let x = [];
-        let y = [];
-        coords = coords.replace(/[^0-9.,]/g," ");
-        coords = coords.split(" ");
-        coords = coords.filter(Boolean);
+          let xmax = Number(coords[0]) + Number(coords[2])
+          let ymax = Number(coords[1]) + Number(coords[3])
+          coords[2] = xmax;
+          coords[3] = ymax;
+        
+        } else {
+          let x = [];
+          let y = [];
 
-        for (let n = 0; n < coords.length; n++) {
-          let sep = coords[n].split(",")
-          x.push(sep[0])
-          y.push(sep[1])
+          const parser = new DOMParser();
+          const doc = parser.parseFromString(coords, 'image/svg+xml');
+          const points = doc.querySelector('polygon').getAttribute('points');
+          coords = points.trim().split(/\s+/);
 
-        }    
-        coords = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]
+          for (let n = 0; n < coords.length; n++) {
+            let sep = coords[n].split(",")
+            x.push(sep[0])
+            y.push(sep[1])
+
+          }    
+          coords = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]
+        }
+        
+        let row = ctxtRef + "|" + $infoStore[ctxtRef][0].artifacts[j].arti_id + "|" + coords[0] + "|" + coords[1] + "|" + coords[2] + "|" + coords[3] + "|" + $infoStore[ctxtRef][0].artifacts[j].name + "|" + $infoStore[ctxtRef][0].artifacts[j].type + "|" + $infoStore[ctxtRef][0].artifacts[j].fixed + "|" + $infoStore[ctxtRef][0].artifacts[j].persistence + "|" + $infoStore[ctxtRef][0].artifacts[j].artiNotes + "|" + $infoStore[ctxtRef][0].artifacts[j].recorder + "|" + $infoStore[ctxtRef][0].artifacts[j].dateRecorded + "\n"
+        ctxt += row
       }
-
-      console.log($infoStore[ctxtRef][0].artifacts[j])
-      
-      let row = ctxtRef + "|" + $infoStore[ctxtRef][0].artifacts[j].arti_id + "|" + coords[0] + "|" + coords[1] + "|" + coords[2] + "|" + coords[3] + "|" + $infoStore[ctxtRef][0].artifacts[j].name + "|" + $infoStore[ctxtRef][0].artifacts[j].type + "|" + $infoStore[ctxtRef][0].artifacts[j].fixed + "|" + $infoStore[ctxtRef][0].artifacts[j].persistence + "|" + $infoStore[ctxtRef][0].artifacts[j].artiNotes + "|" + $infoStore[ctxtRef][0].artifacts[j].recorder + "|" + $infoStore[ctxtRef][0].artifacts[j].dateRecorded + "\n"
-      ctxt += row
     }
     artiCSVs.push(ctxt)
   }
 
+  exportLoading = true;
   var zip = new JSZip();
 
   zip.file("contexts.csv", ctxtCSV);
@@ -191,6 +193,7 @@ function download_as_csv() {
 
   zip.generateAsync({type:"blob"}).then(function(content) {
       saveAs(content, "ISSAP_project_data_csv.zip");
+      exportLoading = false;
   });
 
 }
@@ -234,78 +237,82 @@ function download_as_coco() {
                             "date_captured": $infoStore[ref][0].provenance,
                             })
 
-    if ($infoStore[ref][0].artifacts !== []) {
+    if ($infoStore[ref][0].artifacts.length > 0) {
       for (let j = 0; j < $infoStore[ref][0].artifacts.length; j++) {
         uniqueCates.add([$infoStore[ref][0].artifacts[j].name, $infoStore[ref][0].artifacts[j].type].toString())
-        let coords = Object.values($shpStore[ref])[j].target.selector.value
-        if (Object.values($shpStore[ref])[j].target.selector.type === "FragmentSelector") {
-          coords = coords.replace(/[^0-9\.]+/g," ");
-          coords = coords.split(" ");
-          coords.shift()
-
-          let bbox = [];
-          for (let n = 0; n < coords.length; n++) {
-            coords[n] = Number(coords[n]);
-            bbox.push(Number(coords[n]));
-          }
-           
-
-          let xmax = Number(coords[0]) + Number(coords[2])
-          let ymax = Number(coords[1]) + Number(coords[3])
-          coords[2] = xmax;
-          coords[3] = ymax;
-
-          let calcArea = [[coords[0], coords[1]], [coords[0], coords[2]], [coords[3], coords[2]], [coords[3], coords[1]]];
-          let segmentation = [coords[0], coords[1], coords[0], coords[2], coords[3], coords[2], coords[3], coords[1]];
-          saveCOCO['annotations'].push({
-                                      "segmentation": [segmentation],
-                                      "area": area(calcArea),
-                                      "iscrowd": 0,
-                                      "image_id": Number(ref.split('_')[1]),
-                                      "bbox": bbox,
-                                      "category_id": 0,
-                                      "id": annoCount,
-                                      'tempNm': $infoStore[ref][0].artifacts[j].name,
-                                    });
         
-        } else {
-          let x = [];
-          let y = [];
-          coords = coords.replace(/[^0-9.,]/g," ");
-          coords = coords.split(" ");
-          coords = coords.filter(Boolean);
+        if (Object.values($shpStore[ref])[j]) {
+          let coords = Object.values($shpStore[ref])[j].target.selector.value
+          if (Object.values($shpStore[ref])[j].target.selector.type === "FragmentSelector") {
+            coords = str.split(':')[1].split(',');
 
-          let segmentation = [];
-          let calcArea = [];
-          for (let n = 0; n < coords.length; n++) {
-            let sep = coords[n].split(",")
-            x.push(sep[0])
-            y.push(sep[1])
+            let bbox = [];
+            for (let n = 0; n < coords.length; n++) {
+              coords[n] = Number(coords[n]);
+              bbox.push(Number(coords[n]));
+            }
+            
 
-            segmentation.push(Number(sep[0]));           
-            segmentation.push(Number(sep[1]));
+            let xmax = Number(coords[0]) + Number(coords[2])
+            let ymax = Number(coords[1]) + Number(coords[3])
+            coords[2] = xmax;
+            coords[3] = ymax;
 
-            calcArea.push([Number(sep[0]), Number(sep[1])])
+            let calcArea = [[coords[0], coords[1]], [coords[0], coords[2]], [coords[3], coords[2]], [coords[3], coords[1]]];
+            let segmentation = [coords[0], coords[1], coords[0], coords[2], coords[3], coords[2], coords[3], coords[1]];
+            saveCOCO['annotations'].push({
+                                        "segmentation": [segmentation],
+                                        "area": area(calcArea),
+                                        "iscrowd": 0,
+                                        "image_id": Number(ref.split('_')[1]),
+                                        "bbox": bbox,
+                                        "category_id": 0,
+                                        "id": annoCount,
+                                        'tempNm': $infoStore[ref][0].artifacts[j].name,
+                                      });
+          
+          } else {
+            let x = [];
+            let y = [];
+
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(coords, 'image/svg+xml');
+            const points = doc.querySelector('polygon').getAttribute('points');
+            coords = points.trim().split(/\s+/);
+
+
+            let segmentation = [];
+            let calcArea = [];
+            for (let n = 0; n < coords.length; n++) {
+              let sep = coords[n].split(",")
+              x.push(sep[0])
+              y.push(sep[1])
+
+              segmentation.push(Number(sep[0]));           
+              segmentation.push(Number(sep[1]));
+
+              calcArea.push([Number(sep[0]), Number(sep[1])])
+            }
+
+
+            let w = Math.max(...x) - Math.min(...x)
+            let h = Math.max(...y) - Math.min(...y)
+
+            let bbox = [Math.min(...x), Math.min(...y), w, h]
+
+            saveCOCO['annotations'].push({
+                                        "segmentation": [segmentation],
+                                        "area": area(calcArea),
+                                        "iscrowd": 0,
+                                        "image_id": Number(ref.split('_')[1]),
+                                        "bbox": bbox,
+                                        "category_id": 0,
+                                        "id": annoCount,
+                                        'tempNm': $infoStore[ref][0].artifacts[j].name,
+                                      });
           }
-
-
-          let w = Math.max(...x) - Math.min(...x)
-          let h = Math.max(...y) - Math.min(...y)
-
-          let bbox = [Math.min(...x), Math.min(...y), w, h]
-
-          saveCOCO['annotations'].push({
-                                      "segmentation": [segmentation],
-                                      "area": area(calcArea),
-                                      "iscrowd": 0,
-                                      "image_id": Number(ref.split('_')[1]),
-                                      "bbox": bbox,
-                                      "category_id": 0,
-                                      "id": annoCount,
-                                      'tempNm': $infoStore[ref][0].artifacts[j].name,
-                                    });
+          annoCount += 1;
         }
-        annoCount += 1;
       }
     } 
   }
@@ -329,6 +336,8 @@ function download_as_coco() {
   }
 
   
+  exportLoading = true;
+  
   var zip = new JSZip();
 
   var annotatedData = zip.folder("annotations");
@@ -339,7 +348,9 @@ function download_as_coco() {
 
   zip.generateAsync({type:"blob"}).then(function(content) {
       saveAs(content, "ISSAP_project_data_COCO.zip");
+      exportLoading = false;
   }); 
+
 }
 
 // download current projected in Pascal VOC format
@@ -367,52 +378,55 @@ function download_as_voc() {
   </size>
   <segmented>0</segmented>`;
     
-    if ($infoStore[ref][0].artifacts !== []) {
+    if ($infoStore[ref][0].artifacts.length > 0) {
       for (let j = 0; j < $infoStore[ref][0].artifacts.length; j++) {
-        let coords = Object.values($shpStore[ref])[j].target.selector.value
-
-        let obj;
-        if (Object.values($shpStore[ref])[j].target.selector.type === "FragmentSelector") {
-          coords = coords.replace(/[^0-9\.]+/g," ");
-          coords = coords.split(" ");
-          coords.shift()
-
-          let xmax = Number(coords[0]) + Number(coords[2])
-          let ymax = Number(coords[1]) + Number(coords[3])
-          coords[2] = xmax;
-          coords[3] = ymax;
         
-        } else {
-          let x = [];
-          let y = [];
-          coords = coords.replace(/[^0-9.,]/g," ");
-          coords = coords.split(" ");
-          coords = coords.filter(Boolean);
+        if (Object.values($shpStore[ref])[j]) {
+          let coords = Object.values($shpStore[ref])[j].target.selector.value
 
-          for (let n = 0; n < coords.length; n++) {
-            let sep = coords[n].split(",")
-            x.push(sep[0])
-            y.push(sep[1])
+          let obj;
+          if (Object.values($shpStore[ref])[j].target.selector.type === "FragmentSelector") {
+            coords = str.split(':')[1].split(',');
 
-          }    
-          coords = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]
+            let xmax = Number(coords[0]) + Number(coords[2])
+            let ymax = Number(coords[1]) + Number(coords[3])
+            coords[2] = xmax;
+            coords[3] = ymax;
+          
+          } else {
+            let x = [];
+            let y = [];
+
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(coords, 'image/svg+xml');
+            const points = doc.querySelector('polygon').getAttribute('points');
+            coords = points.trim().split(/\s+/);
+
+            for (let n = 0; n < coords.length; n++) {
+              let sep = coords[n].split(",")
+              x.push(sep[0])
+              y.push(sep[1])
+
+            }    
+            coords = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]
+          }
+
+          obj = `
+    <object>
+      <name>${$infoStore[ref][0].artifacts[j].type}</name>
+      <pose>Unspecified</pose>
+      <truncated>0</truncated>
+      <difficult>0</difficult>
+      <bndbox>
+        <xmin>${coords[0]}</xmin>
+        <ymin>${coords[1]}</ymin>
+        <xmax>${coords[2]}</xmax>
+        <ymax>${coords[3]}</ymax>
+      </bndbox>
+    </object>`;  
+
+          base += obj;
         }
-
-        obj = `
-  <object>
-    <name>${$infoStore[ref][0].artifacts[j].type}</name>
-    <pose>Unspecified</pose>
-    <truncated>0</truncated>
-    <difficult>0</difficult>
-    <bndbox>
-      <xmin>${coords[0]}</xmin>
-      <ymin>${coords[1]}</ymin>
-      <xmax>${coords[2]}</xmax>
-      <ymax>${coords[3]}</ymax>
-    </bndbox>
-  </object>`;  
-
-        base += obj;
       }
     }
   
@@ -422,6 +436,7 @@ function download_as_voc() {
     totalImgs.push(base)
   }
 
+  exportLoading = true;
   var zip = new JSZip();
 
   var annotatedData = zip.folder("annotations");
@@ -437,6 +452,7 @@ function download_as_voc() {
 
   zip.generateAsync({type:"blob"}).then(function(content) {
       saveAs(content, "ISSAP_project_data_pascal_voc.zip");
+      exportLoading = false;
   });             
 }
 
@@ -462,12 +478,10 @@ function save_project() {
   for (let i = 0; i < Object.keys(fullSave).length; i++) {
     let ref = Object.keys(fullSave)[i]
     if (i === 0) {
-      console.log("added")
       fullSave[ref][0].categories = $typeCategory
     }
     for (let j = 0; j < fullSave[ref][0].artifacts.length; j++) {
       if ($shpStore[ref] !== undefined) {
-        console.log("here")
         fullSave[ref][0].artifacts[j].shpInfo = {};
         fullSave[ref][0].artifacts[j].shpInfo = Object.values($shpStore[ref])[j]
       }
@@ -526,7 +540,6 @@ const get_project_file=(e)=> {
         json[Object.keys(json)[i]][0].artifacts = JSON.parse(json[Object.keys(json)[i]][0].artifacts)
       }
     } 
-    console.log(json)
     load_project(json)
   }
 }
@@ -613,6 +626,13 @@ function load_project(f) {
               <li on:click={() => curr_display("page_about")} title="Show more details about this application">App guide</li>
             </ul>
           </li>
+
+          {#if exportLoading}
+            <li style="display: flex; align-items: center; gap: 0.5rem;">
+              <Diamonds size="15" color="#fff" unit="px" duration="1s"></Diamonds>
+              Creating file for export...
+            </li>
+          {/if}
         </ul>
       </div> <!-- end of menubar -->
 
