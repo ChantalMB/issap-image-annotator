@@ -1,5 +1,5 @@
 <script>
-import { onMount } from 'svelte';
+import { onMount, onDestroy } from 'svelte';
 
 import OpenSeadragon from 'openseadragon';
 import Annotorious from '@recogito/annotorious-openseadragon';
@@ -13,6 +13,85 @@ import { viewer, changingPicture, selectedID, infoStore, selectDisplay, selected
 let anno;
 
 let count = 0;
+
+// img loading check --> timeout will stop the issue of "going to next context" where only the annotations change and not the pic
+const IMAGE_LOAD_TIMEOUT_MS = 30000;
+let loadTimer = null;
+let expectedUrl = null;
+let loadError = "";
+
+// false while new img is loading --> stops shps drawn/edited on prev img from being saved to new ctxt
+let imageReady = false;
+
+// loading indicator stuff
+const LOADING_INDICATOR_DELAY_MS = 250;
+let loadingTimer = null;
+let loading = false;
+let loadingFile = "";
+
+function stopLoadingIndicator() {
+    clearTimeout(loadingTimer);
+    loading = false;
+}
+
+function sourceUrl(source) {
+    if (!source) return null;
+    if (typeof source === "string") return source;
+    return source.url || null;
+}
+
+// if OSD event belongs img waiting for aka ignores delayed events from imgs you have clicked past
+function isCurrent(source) {
+    const url = sourceUrl(source);
+    return url === null || url === expectedUrl;
+}
+
+function filenameOf(url) {
+    return url ? decodeURIComponent(url.split("/").pop()) : "(unknown)";
+}
+
+function startLoadWatch(url) {
+    clearTimeout(loadTimer);
+    expectedUrl = url;
+    loadError = "";
+    stopLoadingIndicator();
+    loadingFile = filenameOf(url);
+    loadingTimer = setTimeout(() => (loading = true), LOADING_INDICATOR_DELAY_MS);
+    loadTimer = setTimeout(() => {
+        loadError = "Image " + filenameOf(url) + " has not loaded after " +
+            (IMAGE_LOAD_TIMEOUT_MS / 1000) + " seconds. The server may be slow or unreachable. " +
+            "The picture shown may still be the previous image.";
+        console.error("Image load timed out: " + url);
+    }, IMAGE_LOAD_TIMEOUT_MS);
+}
+
+function attachLoadHandlers(v) {
+    v.addHandler('open', function(event) {
+        if (!isCurrent(event.source)) return;
+        clearTimeout(loadTimer);
+        stopLoadingIndicator();
+        loadError = "";
+        imageReady = true;
+    });
+
+    v.addHandler('open-failed', function(event) {
+        if (!isCurrent(event.source)) return;
+        clearTimeout(loadTimer);
+        stopLoadingIndicator();
+        const url = sourceUrl(event.source) || expectedUrl;
+        loadError = "Image " + filenameOf(url) + " failed to load" +
+            (event.message ? " (" + event.message + ")" : "") +
+            ". Check that the file exists on the server at " + url +
+            " with the exact same name, including upper/lower case. " +
+            "The picture shown may still be the previous image.";
+        console.error("Image failed to load: " + url, event);
+    });
+}
+
+onDestroy(() => {
+    clearTimeout(loadTimer);
+    clearTimeout(loadingTimer);
+});
 
 onMount( async () => {
     if ($viewer !== undefined) {
@@ -34,7 +113,10 @@ onMount( async () => {
             url: $showImg,
         },
     });
-    
+
+    attachLoadHandlers($viewer);
+    startLoadWatch($showImg);
+
     const config = {
         formatter: ShpLbl(),
         allowEmpty: true,
@@ -96,7 +178,7 @@ function initDrawing() {
             value: newId
         }];
 
-  // Make sure to wait before saving!
+  // make sure to wait before saving!
         await anno.updateSelected(selection);
         anno.saveSelected();
     });
@@ -110,15 +192,21 @@ function initDrawing() {
 }
 
 function onCreate() {
+    // img not loaded yet --> discard shp drawn on prev img and restore this ctxt's saved shps
+    if (!imageReady) {
+        anno.clearAnnotations();
+        count = 0;
+        checkAnno();
+        return;
+    }
     const annotations = anno.getAnnotations();
-    // do something with annotations
     $shpStore[$selectedID] = annotations
     $rowCheck = true;
 }
 
 function onUpdate() {
+    if (!imageReady) return;
     const annotations = anno.getAnnotations();
-    // do something with annotations
     $shpStore[$selectedID] = annotations
 }
 
@@ -131,8 +219,19 @@ $: if ($showImg) {
 }
 
 function resetView() {
-    count = 0;	
+    imageReady = false;
+    // drop half-drawn shps
+    if (anno !== undefined) {
+        anno.cancelSelected();
+    }
+    count = 0;
 	if ($viewer !== undefined) {
+        // OSD internal function bc OSD adds imgs strictly in request order
+        // so one broken request blocks every img after it from loading --> this will drop any pending loads before you open a new img 
+        if (typeof $viewer._cancelPendingImages === "function") {
+            $viewer._cancelPendingImages();
+        }
+        startLoadWatch($showImg);
 		$viewer.open({
             type: 'image',
             url: $showImg,
@@ -259,8 +358,77 @@ function handleKeypress(event) {
 
 <svelte:window on:keydown={handleKeypress}/>
 
-<div id="image_panel" class="display_area_content" style="height: 75.7vh; width: 67vw;">
+<div id="image_panel" class="display_area_content" style="height: 75.7vh; width: 67vw; position: relative;">
 
     <div id='openseadragon' style="height: 75.7vh; width: 67vw;"></div>
 
+    {#if loadError}
+        <div class="load_error" role="alert">
+            <span>{loadError}</span>
+            <button on:click={() => (loadError = "")} title="Dismiss">✕</button>
+        </div>
+    {/if}
+
+    {#if loading}
+        <div class="loading_indicator" role="status" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span>
+            <span>Loading {loadingFile}…</span>
+        </div>
+    {/if}
+
 </div>
+
+<style>
+.load_error {
+    position: absolute;
+    top: 0.5rem;
+    left: 0.5rem;
+    right: 0.5rem;
+    z-index: 10;
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-start;
+    padding: 0.6rem 0.8rem;
+    background: #fdecea;
+    color: #611a15;
+    border: 1px solid #f5c2bd;
+    border-radius: 4px;
+    font-size: 0.9rem;
+}
+.load_error span {
+    flex: 1;
+}
+.load_error button {
+    background: none;
+    border: none;
+    cursor: pointer;
+    color: inherit;
+    font-size: 1rem;
+}
+.loading_indicator {
+    position: absolute;
+    bottom: 0.75rem;
+    left: 0.75rem;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.7rem;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    pointer-events: none;
+}
+.spinner {
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+</style>
